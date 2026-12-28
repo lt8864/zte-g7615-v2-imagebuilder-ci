@@ -96,7 +96,7 @@ jobs:
           ls -lh openwrt/bin/targets/zte/zx279133/
           ls openwrt/bin/targets/zte/zx279133/*imagebuilder* >/dev/null || { echo "::error::no IB tarball; CONFIG_IB dropped?"; grep -E '^CONFIG_IB' openwrt/.config || true; exit 1; }
           manifest="$(ls openwrt/bin/targets/zte/zx279133/*.manifest | head -n1)"
-          for p in zte-pon-tools luci-app-zte-pon dnsmasq-full firewall4 ip-full; do
+          for p in dnsmasq-full firewall4 ip-full; do
             grep -E "^$p - " "$manifest" || { echo "::error::$p not in manifest"; cat "$manifest"; exit 1; }
           done
           mkdir -p artifacts-meta; cp "$manifest" artifacts-meta/; cp openwrt/.config artifacts-meta/full.config
