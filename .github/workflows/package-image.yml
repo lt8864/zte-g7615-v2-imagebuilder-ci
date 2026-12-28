@@ -75,9 +75,14 @@ jobs:
             openssl ecparam -genkey -name prime256v1 -noout -out ib/keys/local-private-key.pem
             openssl ec -in ib/keys/local-private-key.pem -pubout -out ib/keys/local-public-key.pem
           fi
-          sudo apt-get update -qq && sudo apt-get install -y -qq apk-tools || true
-          SYS_APK="$(command -v apk || true)"; echo "sys_apk=$SYS_APK"; "$SYS_APK" --version || true
-          if [ -n "$SYS_APK" ]; then (cd ib/packages && "$SYS_APK" mkndx --keys-dir "$GITHUB_WORKSPACE/ib/keys" --sign "$GITHUB_WORKSPACE/ib/keys/local-private-key.pem" --allow-untrusted --output packages.adb *.apk) || echo "sys_mkndx_failed"; fi
+          mkdir -p /tmp/apkstatic
+          curl -fsSL https://dl-cdn.alpinelinux.org/alpine/latest-stable/main/x86_64/APKINDEX.tar.gz -o /tmp/APKINDEX.tar.gz
+          tar -xzOf /tmp/APKINDEX.tar.gz APKINDEX > /tmp/APKINDEX.txt
+          aver="$(awk '/^P:apk-tools-static$/{f=1} f&&/^V:/{print substr($0,3); exit}' /tmp/APKINDEX.txt)"; echo "apk_tools_static=$aver"
+          curl -fsSL "https://dl-cdn.alpinelinux.org/alpine/latest-stable/main/x86_64/apk-tools-static-$aver.apk" -o /tmp/apk-static.apk
+          tar -xzf /tmp/apk-static.apk -C /tmp/apkstatic || true
+          SYS_APK=/tmp/apkstatic/sbin/apk.static; ls -lh "$SYS_APK"; "$SYS_APK" --version || true
+          (cd ib/packages && "$SYS_APK" mkndx --keys-dir "$GITHUB_WORKSPACE/ib/keys" --sign "$GITHUB_WORKSPACE/ib/keys/local-private-key.pem" --allow-untrusted --output packages.adb *.apk) || echo "sys_mkndx_failed"
           ls -lh ib/packages/packages.adb || true
       - name: Assemble both profiles
         shell: bash
