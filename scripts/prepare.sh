@@ -68,6 +68,13 @@ for sym in CONFIG_PACKAGE_rpcd-mod-ucode CONFIG_PACKAGE_ucode-mod-uci CONFIG_PAC
   CONFIG_PACKAGE_kmod-tun CONFIG_PACKAGE_kmod-dummy CONFIG_PACKAGE_kmod-inet-diag; do
   grep -qE "^${sym}=[ym]$" .config || { echo "::error::${sym} not selected (nikki dep missing from IB)"; fail=1; }
 done
+# PON/FTTR 是 DEVICE_PACKAGES 的 =m 包：不在 generic manifest 里，
+# 但必须进 IB 包仓库供 package-image 选入。defconfig 后就断言，
+# 缺了几分钟内失败，不要等全编完 Verify 才发现（run #3 教训）。
+for sym in CONFIG_PACKAGE_zte-pon-tools CONFIG_PACKAGE_luci-app-zte-pon \
+  CONFIG_PACKAGE_zte-fttrd CONFIG_PACKAGE_luci-app-zte-fttr; do
+  grep -qE "^${sym}=[ym]$" .config || { echo "::error::${sym} not selected (pon/fttr missing from IB repo)"; grep -E "^#? ?${sym}(=| is not set)" .config || true; fail=1; }
+done
 for sym in CONFIG_PACKAGE_dnsmasq CONFIG_PACKAGE_firewall CONFIG_PACKAGE_ip-tiny \
   CONFIG_PACKAGE_honk CONFIG_PACKAGE_dae CONFIG_PACKAGE_daed CONFIG_PACKAGE_mihomo; do
   if grep -qx "${sym}=y" .config; then echo "::error::${sym}=y conflict/unwanted"; fail=1; fi
