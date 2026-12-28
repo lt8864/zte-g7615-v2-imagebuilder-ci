@@ -82,7 +82,8 @@ jobs:
           set -euo pipefail
           test -d .git
           rev="$(TOPDIR="$PWD" bash scripts/getver.sh)"; echo "REVISION=$rev"; test "$rev" != "unknown"
-          make -j"$(nproc)"; ccache -s || true; df -h /
+          make -j"$(nproc)" || { echo "::warning::parallel build failed; verbose single-thread retry to surface error"; make -j1 V=s; }
+          ccache -s || true; df -h /
       - if: always()
         continue-on-error: true
         uses: actions/cache/save@v4
