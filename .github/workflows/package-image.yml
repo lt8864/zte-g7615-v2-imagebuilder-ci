@@ -56,7 +56,7 @@ jobs:
           # ZWRT IB tarball 缺 repositories 文件 (package run#1: apk 读不到
           # repositories -> 0 packages -> 全部 no such package)。补本地
           # packages.adb 的绝对 file:// 路径，索引由 IB make image 生成。
-          ls ib/packages/*.apk | wc -l; ls ib/packages | head -20
+          ls ib/packages/*.apk | wc -l; ls ib/packages > /tmp/pkg-list.txt; head -20 /tmp/pkg-list.txt
           if [ ! -f ib/repositories ]; then
             echo "file://$GITHUB_WORKSPACE/ib/packages/packages.adb" > ib/repositories
           fi
