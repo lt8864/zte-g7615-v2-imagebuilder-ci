@@ -53,6 +53,15 @@ jobs:
           curl -fL --retry 3 -o "ib/packages/luci-app-nikki-concord-${num}.apk" \
             "https://github.com/user-7392/nikki-concord/releases/download/${ver}/luci-app-nikki-concord-${num}.apk"
           ls -lh ib/packages/luci-app-nikki-concord-*.apk
+          # ZWRT IB tarball 缺 repositories 文件 (package run#1: apk 读不到
+          # repositories -> 0 packages -> 全部 no such package)。补本地
+          # packages.adb 的绝对 file:// 路径，索引由 IB make image 生成。
+          ls ib/packages/*.apk | wc -l; ls ib/packages | head -20
+          if [ ! -f ib/repositories ]; then
+            echo "file://$GITHUB_WORKSPACE/ib/packages/packages.adb" > ib/repositories
+          fi
+          cat ib/repositories
+          grep -nE 'repositories|package_index|mkndx' ib/Makefile | head -40 || true
       - name: Assemble both profiles
         shell: bash
         run: |
