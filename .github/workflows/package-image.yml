@@ -66,7 +66,18 @@ jobs:
           sed -n '200,275p' ib/Makefile
           ls ib/keys/ || true
           APK_BIN="$(find ib/staging_dir -maxdepth 4 -name apk -type f | head -n1)"; echo "apk_bin=$APK_BIN"
-          if [ -n "$APK_BIN" ]; then (cd ib/packages && "$GITHUB_WORKSPACE/$APK_BIN" mkndx --allow-untrusted --output packages.adb *.apk) || true; fi
+          grep -rE 'SIGNATURE_CHECK|USE_APK' ib/rules.mk ib/.config 2>/dev/null || true
+          "$GITHUB_WORKSPACE/$APK_BIN" --version || true
+          for f in ib/packages/*.apk; do
+            (cd ib/packages && "$GITHUB_WORKSPACE/$APK_BIN" mkndx --allow-untrusted --output /tmp/one.adb "$(basename "$f")" >/dev/null 2>&1) || echo "MKNDX_FAIL $f"
+          done
+          if [ ! -f ib/keys/local-private-key.pem ]; then
+            openssl ecparam -genkey -name prime256v1 -noout -out ib/keys/local-private-key.pem
+            openssl ec -in ib/keys/local-private-key.pem -pubout -out ib/keys/local-public-key.pem
+          fi
+          sudo apt-get update -qq && sudo apt-get install -y -qq apk-tools || true
+          SYS_APK="$(command -v apk || true)"; echo "sys_apk=$SYS_APK"; "$SYS_APK" --version || true
+          if [ -n "$SYS_APK" ]; then (cd ib/packages && "$SYS_APK" mkndx --keys-dir "$GITHUB_WORKSPACE/ib/keys" --sign "$GITHUB_WORKSPACE/ib/keys/local-private-key.pem" --allow-untrusted --output packages.adb *.apk) || echo "sys_mkndx_failed"; fi
           ls -lh ib/packages/packages.adb || true
       - name: Assemble both profiles
         shell: bash
