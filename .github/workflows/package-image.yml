@@ -62,6 +62,12 @@ jobs:
           fi
           cat ib/repositories
           grep -nE 'repositories|package_index|mkndx' ib/Makefile | head -40 || true
+          sed -n '85,120p' ib/Makefile
+          sed -n '200,275p' ib/Makefile
+          ls ib/keys/ || true
+          APK_BIN="$(find ib/staging_dir -maxdepth 4 -name apk -type f | head -n1)"; echo "apk_bin=$APK_BIN"
+          if [ -n "$APK_BIN" ]; then (cd ib/packages && "$GITHUB_WORKSPACE/$APK_BIN" mkndx --allow-untrusted --output packages.adb *.apk) || true; fi
+          ls -lh ib/packages/packages.adb || true
       - name: Assemble both profiles
         shell: bash
         run: |
