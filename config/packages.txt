@@ -20,3 +20,5 @@ kmod-veth
 dnsmasq-full
 ip-full
 firewall4
+zte-pon-tools
+luci-app-zte-pon
