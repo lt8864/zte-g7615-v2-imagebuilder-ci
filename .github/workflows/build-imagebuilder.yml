@@ -1,0 +1,130 @@
+name: Build ZTE ImageBuilder (one-time full build)
+# 一次全编产 standalone ImageBuilder；之后 package-image 分钟级打包 pon+nikki。
+"on":
+  workflow_dispatch:
+    inputs:
+      source_repo: {description: "ZWRT repo", required: true, default: "lt8864/ZWRT"}
+      source_ref: {description: "ZWRT branch", required: true, default: "next"}
+      disable_flow_offload: {description: "首启关 flow offload（nikki 分流）", required: true, type: boolean, default: true}
+permissions: {contents: write}  # gh release create 需要 (PT1570 run#2 教训)
+concurrency: {group: "build-zte-imagebuilder-${{ github.ref }}", cancel-in-progress: false}
+env: {TZ: Asia/Shanghai, GIT_TERMINAL_PROMPT: "0", CCACHE_DIR: "${{ github.workspace }}/openwrt/.ccache", CCACHE_BASEDIR: "${{ github.workspace }}/openwrt"}
+jobs:
+  build:
+    name: ZTE G7615+G7615V2 (zte/zx279133)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: ci, persist-credentials: false}
+      - uses: actions/checkout@v4
+        with: {repository: "${{ inputs.source_repo }}", ref: "${{ inputs.source_ref }}", path: openwrt, fetch-depth: 1, persist-credentials: false}
+      - id: resolve
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "source_sha=$(git -C openwrt rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          git -C openwrt log -1 --oneline; cat openwrt/feeds.conf.default
+      - name: Free disk
+        shell: bash
+        run: |
+          df -h /
+          sudo rm -rf /swapfile /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache /usr/local/share/powershell /usr/local/share/chromium /opt/microsoft /usr/share/swift || true
+          sudo docker image prune -af || true; sudo apt-get clean || true; df -h /
+      - name: Install deps
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential bzip2 ccache clang cmake cpio curl device-tree-compiler ecj fastjar file flex gawk gettext gcc-multilib g++-multilib git gnutls-dev gperf haveged help2man intltool lib32gcc-s1 libc6-dev-i386 libelf-dev libfuse-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libclang-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev libtool libyaml-dev libz-dev lld llvm lrzsz mkisofs msmtp nano ninja-build p7zip-full pahole patch pkgconf python3 python3-setuptools python3-pyelftools qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd
+          ccache --max-size=5G; ccache --set-config=compression=true; ccache -z || true
+      # cache save/restore 路径逐字一致且分开存（合并路径 restore 单路径必 miss）
+      - uses: actions/cache/restore@v4
+        with: {path: openwrt/dl, key: "dl-zte-ib-${{ inputs.source_ref }}-${{ hashFiles('openwrt/feeds.conf.default') }}", restore-keys: "dl-zte-ib-\ndl-zwrt-"}
+      - uses: actions/cache/restore@v4
+        with: {path: openwrt/.ccache, key: "ccache-zte-ib-${{ github.run_id }}", restore-keys: "ccache-zte-ib-\nccache-dl-zte-g7615-"}
+      - shell: bash
+        run: |
+          mkdir -p openwrt/.ccache
+          CCACHE_DIR="$GITHUB_WORKSPACE/openwrt/.ccache" ccache --max-size=5G
+          CCACHE_DIR="$GITHUB_WORKSPACE/openwrt/.ccache" ccache -s || true
+      - name: Prepare
+        shell: bash
+        env: {OPENWRT_DIR: "${{ github.workspace }}/openwrt", CONFIG_SEED: "${{ github.workspace }}/ci/config/zte-g7615-g7615v2.config", OVERLAY_DIR: "${{ github.workspace }}/ci/files", META_DIR: "${{ github.workspace }}/artifacts-meta", DISABLE_FLOW_OFFLOAD: "${{ inputs.disable_flow_offload }}"}
+        run: bash ci/scripts/prepare.sh
+      - name: Download
+        working-directory: openwrt
+        shell: bash
+        run: |
+          set -euo pipefail
+          make download -j8; find dl -type f -size -1024c -delete; make download -j8
+      - name: Toolchain
+        working-directory: openwrt
+        shell: bash
+        run: make tools/compile toolchain/compile -j"$(nproc)"
+      - if: always()
+        uses: actions/cache/save@v4
+        with: {path: openwrt/dl, key: "dl-zte-ib-${{ inputs.source_ref }}-${{ hashFiles('openwrt/feeds.conf.default') }}"}
+      - if: always()
+        uses: actions/cache/save@v4
+        with: {path: openwrt/.ccache, key: "ccache-zte-ib-${{ github.run_id }}"}
+      - name: Kernel + verify BTF
+        shell: bash
+        run: |
+          set -euo pipefail
+          make -C openwrt target/linux/compile -j"$(nproc)"
+          OPENWRT_DIR="$GITHUB_WORKSPACE/openwrt" bash ci/scripts/verify-kernel.sh
+      - name: Build firmware + ImageBuilder
+        timeout-minutes: 180
+        working-directory: openwrt
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -d .git
+          rev="$(TOPDIR="$PWD" bash scripts/getver.sh)"; echo "REVISION=$rev"; test "$rev" != "unknown"
+          make -j"$(nproc)"; ccache -s || true; df -h /
+      - if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with: {path: openwrt/.ccache, key: "ccache-zte-ib-final-${{ github.run_id }}"}
+      - name: Verify IB + firmware
+        shell: bash
+        env: {SOURCE_SHA: "${{ steps.resolve.outputs.source_sha }}"}
+        run: |
+          set -euo pipefail
+          ls -lh openwrt/bin/targets/zte/zx279133/
+          ls openwrt/bin/targets/zte/zx279133/*imagebuilder* >/dev/null || { echo "::error::no IB tarball; CONFIG_IB dropped?"; grep -E '^CONFIG_IB' openwrt/.config || true; exit 1; }
+          manifest="$(ls openwrt/bin/targets/zte/zx279133/*.manifest | head -n1)"
+          for p in zte-pon-tools luci-app-zte-pon dnsmasq-full firewall4 ip-full; do
+            grep -E "^$p - " "$manifest" || { echo "::error::$p not in manifest"; cat "$manifest"; exit 1; }
+          done
+          mkdir -p artifacts-meta; cp "$manifest" artifacts-meta/; cp openwrt/.config artifacts-meta/full.config
+          for dev in zte_g7615 zte_g7615v2; do
+            ls openwrt/bin/targets/zte/zx279133/*-${dev}-*sysupgrade* >/dev/null
+            ls openwrt/bin/targets/zte/zx279133/*-${dev}-*initramfs* >/dev/null
+          done
+          (cd openwrt/bin/targets/zte/zx279133 && sha256sum *-zte_g7615-* *-zte_g7615v2-* > "$GITHUB_WORKSPACE/artifacts-meta/SHA256SUMS") || true
+          echo "source=${{ inputs.source_repo }}@${{ inputs.source_ref }} $SOURCE_SHA" > artifacts-meta/BUILD-INFO.txt
+          cat artifacts-meta/SHA256SUMS || true
+      - uses: actions/upload-artifact@v4
+        with: {name: "zte-imagebuilder-${{ steps.resolve.outputs.source_sha }}", path: "openwrt/bin/targets/zte/zx279133/*imagebuilder*", if-no-files-found: error, retention-days: 90}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: "zte-g7615-g7615v2-zwrt-base-${{ steps.resolve.outputs.source_sha }}"
+          path: |
+            openwrt/bin/targets/zte/zx279133/*-zte_g7615-*
+            openwrt/bin/targets/zte/zx279133/*-zte_g7615v2-*
+            artifacts-meta/*
+          if-no-files-found: error
+          retention-days: 30
+      - name: Publish IB release
+        if: success()
+        env: {GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}"}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="imagebuilder-${{ steps.resolve.outputs.source_sha }}"
+          gh release create "$tag" --title "ZTE ImageBuilder ${{ steps.resolve.outputs.source_sha }}" --notes "Standalone ImageBuilder (zte/zx279133 dual profile, pon+nikki deps). Use package-image to assemble." openwrt/bin/targets/zte/zx279133/*imagebuilder* || gh release upload "$tag" openwrt/bin/targets/zte/zx279133/*imagebuilder* --clobber
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with: {name: zte-ib-build-logs, path: "openwrt/logs/**\nartifacts-meta/*", if-no-files-found: warn, retention-days: 7}

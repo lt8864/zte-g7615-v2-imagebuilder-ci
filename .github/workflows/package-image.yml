@@ -1,0 +1,88 @@
+name: Package ZTE firmware (ImageBuilder, pon+nikki-concord)
+# 预编译组装：下载 IB + nikki-concord 预编译 apk 注入 packages/，双 profile 打包。
+"on":
+  workflow_dispatch:
+    inputs:
+      ib_url: {description: "IB tarball URL (empty=latest imagebuilder-* release/artifact)", required: false, default: ""}
+      nikki_version: {description: "nikki-concord release tag", required: false, default: "v0.1.0-r54"}
+      extra_packages: {description: "Extra packages", required: false, default: ""}
+permissions: {contents: read, actions: read}
+jobs:
+  package:
+    name: ZTE G7615+G7615V2 image (pon+nikki)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: ci}
+      - id: ib
+        env: {GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}", IB_URL: "${{ inputs.ib_url }}"}
+        shell: bash
+        run: |
+          set -euo pipefail
+          url="$IB_URL"; artifact_id=""
+          if [ -z "$url" ]; then
+            url="$(gh release list --limit 20 --json tagName -q '.[] | select(.tagName | startswith("imagebuilder-")) | .tagName' | head -n1 | xargs -r -I{} gh release view {} --json assets -q '.assets[] | select(.name | contains("imagebuilder")) | .url' | head -n1 || true)"
+          fi
+          if [ -z "$url" ]; then
+            artifact_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" --jq '[.artifacts[] | select(.expired == false and (.name | startswith("zte-imagebuilder-")))] | sort_by(.created_at) | last | .id // empty')"
+          fi
+          [ -n "$url" ] || [ -n "$artifact_id" ] || { echo "::error::no IB release/artifact; run build-imagebuilder first"; exit 1; }
+          echo "url=$url" >> "$GITHUB_OUTPUT"; echo "artifact_id=$artifact_id" >> "$GITHUB_OUTPUT"
+          echo "IB url=$url artifact_id=$artifact_id"
+      - uses: actions/cache@v4
+        with: {path: ib.tarball, key: "zte-ib-${{ steps.ib.outputs.url }}-${{ steps.ib.outputs.artifact_id }}"}
+      - name: Download IB + nikki apk
+        env: {GH_TOKEN: "${{ github.token }}"}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -s ib.tarball ]; then
+            if [ -n "${{ steps.ib.outputs.artifact_id }}" ]; then
+              gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/${{ steps.ib.outputs.artifact_id }}/zip" > ib-artifact.zip
+              rm -rf ib-artifact && mkdir ib-artifact && unzip -o -q ib-artifact.zip -d ib-artifact
+              count="$(find ib-artifact -maxdepth 1 -type f -name '*imagebuilder*' | wc -l)"
+              [ "$count" = "1" ] || { echo "::error::expected 1 IB tarball, got $count"; exit 1; }
+              mv "$(find ib-artifact -maxdepth 1 -type f -name '*imagebuilder*')" ib.tarball
+            else curl -fL --retry 3 -o ib.tarball "${{ steps.ib.outputs.url }}"; fi
+          fi
+          mkdir -p ib; tar -xf ib.tarball -C ib --strip-components=1; ls ib
+          make -C ib info > ib-info.txt; head -60 ib-info.txt
+          grep -q 'zte_g7615' ib-info.txt; grep -q 'zte_g7615v2' ib-info.txt
+          ver="${{ inputs.nikki_version }}"; num="${ver#v}"
+          curl -fL --retry 3 -o "ib/packages/luci-app-nikki-concord-${num}.apk" \
+            "https://github.com/user-7392/nikki-concord/releases/download/${ver}/luci-app-nikki-concord-${num}.apk"
+          ls -lh ib/packages/luci-app-nikki-concord-*.apk
+      - name: Assemble both profiles
+        shell: bash
+        run: |
+          set -euo pipefail
+          # IB 默认集含 dnsmasq/ip-tiny/firewall 变体，包仓库只有 full/ip-full/fw4，
+          # 不剔除 apk 报 no such package (PT1570 package run#2)
+          base="-dnsmasq -ip-tiny -firewall $(tr '\n' ' ' < ci/config/packages.txt) ${{ inputs.extra_packages }}"
+          for dev in zte_g7615 zte_g7615v2; do
+            extra=""
+            # fttr/mini-OLT 只在 G7615V2 硬件上（ZX279201），G7615 不加
+            if [ "$dev" = "zte_g7615v2" ]; then extra="zte-fttrd luci-app-zte-fttr kmod-zte-zx279201"; fi
+            echo "== $dev PACKAGES=$base $extra"
+            make -C ib image PROFILE="$dev" PACKAGES="$base $extra" \
+              FILES="$GITHUB_WORKSPACE/ci/files" BIN_DIR="$GITHUB_WORKSPACE/out/$dev" V=s
+          done
+      - name: Verify manifests
+        shell: bash
+        run: |
+          set -euo pipefail
+          for dev in zte_g7615 zte_g7615v2; do
+            ls -lh "out/$dev/"
+            manifest="$(ls out/$dev/*.manifest | head -n1)"
+            for p in luci-app-nikki-concord zte-pon-tools luci-app-zte-pon kmod-nft-tproxy kmod-tun dnsmasq-full; do
+              grep -E "^$p - " "$manifest" || { echo "::error::$dev $p not in manifest"; cat "$manifest"; exit 1; }
+            done
+            if [ "$dev" = "zte_g7615v2" ]; then
+              grep -E '^luci-app-zte-fttr - ' "$manifest" || { echo "::error::fttr luci missing"; exit 1; }
+            fi
+            ls out/$dev/*-${dev}-*sysupgrade* >/dev/null
+            (cd "out/$dev" && sha256sum *-${dev}-*sysupgrade* > SHA256SUMS && cat SHA256SUMS)
+          done
+      - uses: actions/upload-artifact@v4
+        with: {name: zte-g7615-g7615v2-pon-nikki-imagebuilder, path: "out/**", if-no-files-found: error, retention-days: 30}
