@@ -17,6 +17,13 @@ for p in zte-pon-tools luci-app-zte-pon zte-fttrd luci-app-zte-fttr; do
   grep -Rqs "Package/${p}\b\|define Package/${p}$" package/ target/ 2>/dev/null || \
     echo "::warning::package def $p not found in tree (may come from feed)"
 done
+# IB standalone 会为 subtarget 全部 profile 生成 kernel FIT；star_sg659hz
+# kernel slot 仅 0x600000（可用 5.5MiB），带 BTF 的 kernel lzma 6.89MiB
+# 装不下，target/linux install 硬失败（run #1 实测）。我们只打包
+# g7615/g7615v2，从 IB 树里去掉这个 community profile（auto-include，
+# 删文件不影响 Config.in）。
+rm -f target/linux/zte/image/boards/community/star_sg659hz.mk
+test ! -e target/linux/zte/image/boards/community/star_sg659hz.mk
 ./scripts/feeds update -a
 ./scripts/feeds install -a
 # kernel fragment 双写 BTF（ZWRT 默认无 DEBUG_INFO_BTF）
